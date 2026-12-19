@@ -1,16 +1,18 @@
 """Embeddings. O hash existe para teste e fumaça offline.
 
-Não é baseline de qualidade e não entra na comparação do PR4. Gemini e
-OpenAI só importam o SDK dentro de `embed`, na primeira chamada.
+O hash serve apenas para verificar a execução. Gemini e OpenAI só
+importam o SDK dentro de `embed`, na primeira chamada.
 """
 
 import hashlib
 import math
 import re
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from chunking_study.config import Settings
 from chunking_study.errors import ConfigError, ProviderError
+
+if TYPE_CHECKING:
+    from chunking_study.config import Settings
 
 _TOKEN = re.compile(r"\w+", flags=re.UNICODE)
 
@@ -99,7 +101,7 @@ class OpenAIEmbedder:
         return self._client
 
 
-def build_embedder(settings: Settings) -> Embedder:
+def build_embedder(settings: "Settings") -> Embedder:
     if settings.embedding_provider == "fake":
         return HashingEmbedder(dimension=settings.embedding_dimension)
     if settings.embedding_provider == "gemini":

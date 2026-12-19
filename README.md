@@ -1,81 +1,79 @@
-# chunking-study
+# Onde cortar um documento para busca com RAG?
 
-Estudo técnico que compara estratégias de chunking para recuperação em RAG. O corpus, as perguntas e o harness ficam versionados. Este repositório ainda não tem números de uma execução com embedder real. O PR4 é quem publica recall, MRR, contenção do vão, tamanho do índice e custo de embedding.
+Uma biblioteca empresta livros por 21 dias e cobra multa de dois reais por dia de atraso. Um único corte no meio da frase pode separar o prazo do restante da regra. Este estudo acompanha o que acontece com cada passagem quando mudamos os limites dos trechos enviados à busca.
 
-Complementa o [rag-study](https://github.com/Gabriel-Abi-Acl/rag-study). Lá a pergunta é o efeito do contexto na resposta do modelo. Aqui a recuperação fica fixa e o que varia é o corte do documento. Geração de resposta fica fora, por enquanto.
+[**Abrir Busca com evidências**](https://gabriel-abi-acl.github.io/eval-harness/busca/) · [Documento original](data/eval/v1/acervo.txt) · [Código dos cortes](src/chunking_study/chunkers.py) · [Testes](tests/test_evidence.py)
 
-Há dois conjuntos no git, os dois sintéticos (Cooperativa Rio Claro, fictícia). `data/placeholder/` é a fumaça do harness. `data/eval/v1/` é o corpus da comparação. Não há chave de API no git. Não há número de recuperação neste README.
+## Busca com evidências
 
-## Objetivo
+> Qual é o prazo do empréstimo de obras do acervo geral e qual é a multa por dia de atraso?
 
-Medir, no mesmo conjunto de perguntas com vão de ouro, a diferença entre quatro cortes:
+A primeira [pergunta do conjunto](data/eval/v1/queries.jsonl) pede duas informações. O prazo ocupa os caracteres `[264, 332)` de `acervo.txt` e a multa ocupa `[333, 375)`. Com limite de 320 caracteres e sem sobreposição, a diferença já aparece **antes de ranquear os resultados**.
 
-| estratégia | corte |
-| --- | --- |
-| `fixed` | janela fixa de caracteres ou tokens, sem overlap |
-| `fixed_overlap` | a mesma janela, com overlap |
-| `sentence_paragraph` | frase e parágrafo, empilhados até um tamanho |
-| `semantic` | quebra onde a similaridade entre embeddings de frases vizinhas cai |
+| Estratégia | Prazo de empréstimo | Multa |
+| --- | --- | --- |
+| Janela fixa | A frase começa em `acervo-01` e termina em `acervo-02` | Inteira em `acervo-02` |
+| Frases e parágrafos | Inteira em `acervo-02` | Inteira em `acervo-02` |
 
-Para cada estratégia, no mesmo embedder e no mesmo `top_k`: recall@k, MRR, se o vão de ouro cabe inteiro num chunk recuperado, quantidade de chunks e volume embeddado.
+O segundo trecho começa no caractere 320 na janela fixa e no 264 no corte por frases. O ID indica a posição dentro de cada configuração. O documento e as posições dos caracteres permitem comparar o mesmo conteúdo entre configurações.
 
-## Hipótese
+### Reproduza no terminal
 
-Hipótese a testar, ainda sem evidência neste repositório: o corte muda a chance de o vão de ouro caber inteiro num chunk recuperado, e também muda a quantidade de chunks e o volume embeddado.
-
-Overlap deve recuperar um vão que atravessa a fronteira de uma janela fixa, desde que o vão caiba na janela. Não recupera um vão maior que a janela: o chunk continua limitado a `size`. Corte por frase ou parágrafo deve evitar partir um vão que cabe numa unidade. Corte semântico deve agrupar frases do mesmo assunto e separar a troca de assunto, com embeddings extras só para achar a quebra.
-
-Confirmar ou refutar isso é o trabalho do PR4. O embedder de hash não entra nessa comparação.
-
-## Metodologia planejada
-
-1. Corpus sintético, com perguntas e vãos de ouro (`start` inclusivo, `end` exclusivo, em caracteres do documento). Está em `data/eval/v1/`. O placeholder em `data/placeholder/` não é esse corpus.
-2. As quatro estratégias acima, mesmo embedder, mesmo `top_k`.
-3. Índice em memória, similaridade de cosseno. A classe `InMemoryVectorIndex` é o lugar de um índice persistente se o corpus deixar de caber em RAM.
-4. Métricas abaixo. Não há geração de resposta neste estudo, por enquanto.
-5. Tabela e gráfico só no PR4, com embedder real. Nenhum número de qualidade entra no README antes disso.
-
-Decisões já fixadas no código:
-
-- `fixed` e `fixed_overlap` são a mesma janela. O passo é `size - overlap`. A unidade é `chars` (índice de `str`, não byte) ou `tokens` (`\S+`). O offset gravado é sempre em caracteres, senão o vão não mapeia. Com overlap 0 a concatenação dos chunks reconstrói o documento.
-- `sentence_paragraph` fecha unidade em `.`, `!`, `?` ou numa linha em branco. O ponto de abreviatura também fecha: não é um parser linguístico. Unidades são empilhadas até `size` caracteres. Overlap repete frases inteiras quando elas cabem no overlap e no tamanho; não corta frase para completar o overlap. Unidade maior que `size` cai na janela de caracteres.
-- `semantic` embeda cada frase e quebra quando o cosseno com a frase anterior é estritamente menor que `SEMANTIC_SIMILARITY_THRESHOLD`. Não há janela de frases vizinhas em volta do embedding. O `size` ainda limita o chunk. `CHUNK_UNIT=tokens` não se aplica a estas duas estratégias.
-- Contenção: o chunk cobre o vão quando `chunk.doc_id == span.doc_id`, `chunk.start <= span.start` e `chunk.end >= span.end`. Não há match aproximado de string.
-- recall@k é a fração dos vãos da pergunta cobertos por algum chunk dos k primeiros. Sem vão, o valor é nulo, não zero.
-- O recíproco da posição é `1/rank` do primeiro chunk recuperado que cobre algum vão, ou 0 se nenhum cobre. O MRR do run é a média desses valores. A média ignora nulo e conserva o zero (`mean_defined`).
-- `span_contained` é verdadeiro só se cada vão da pergunta cabe inteiro em algum chunk recuperado. O runner de fumaça usa o top-k, não o índice inteiro. A avaliação grava as duas taxas: contenção nos cinco primeiros (`span_containment_rate`) e contenção em qualquer chunk do índice (`index_span_containment_rate`).
-- `embedded_texts` conta textos enviados ao embedder: frases da quebra semântica, chunks do índice e perguntas. O corte semântico embeda a frase para decidir a quebra e o índice embeda o chunk de novo. Não é preço em dólar e não há cache neste PR. A avaliação usa a mesma conta, repetida em cada pergunta da configuração.
-- O embedder `fake` é um saco de palavras com hash SHA-256, normalizado. Existe para teste e fumaça offline. Não é baseline de qualidade.
-
-O SDK de Gemini ou OpenAI só é importado na primeira chamada de `embed`. Sem o pacote extra, a chamada falha com mensagem de instalação. A chave não entra no `repr` de `Settings` nem nas mensagens de erro.
-
-## Como rodar
-
-Requisito: Python 3.11+ e [uv](https://docs.astral.sh/uv/).
-
-Na raiz do repositório, offline, sem chave:
+Use Python 3.11 ou superior e [uv](https://docs.astral.sh/uv/) na raiz do repositório. Após instalar as dependências, os dois exemplos funcionam offline, sem chave de API.
 
 ```bash
-uv sync
+uv sync --frozen
+uv run --offline python -m chunking_study.evidence
+uv run --offline python -m chunking_study.evidence --query v1-q03 --size 320
+```
+
+No segundo exemplo, a passagem sobre a cópia de mapas atravessa dois trechos em ambas as estratégias. Respeitar o fim das frases ainda permite separar informações que precisam aparecer juntas.
+
+A função [`build_index`](src/chunking_study/evidence.py) recebe a pasta dos textos, a estratégia (`fixed` ou `sentence`) e o tamanho máximo em caracteres. Ela exporta `id`, `doc_id`, `start`, `end` e `text` de cada trecho. O corte acontece sem consultar o gabarito. O comando usa as passagens anotadas apenas para conferir os limites.
+
+Na demonstração, o [reranking-study](https://github.com/Gabriel-Abi-Acl/reranking-study) ordena os trechos e o [rag-study](https://github.com/Gabriel-Abi-Acl/rag-study) monta o contexto. Os exemplos acima mostram como o texto se divide. A qualidade de recuperação com modelos de embeddings e a qualidade de respostas geradas ainda precisam de avaliação.
+
+## Experimento de recuperação
+
+O conjunto sintético da Cooperativa Rio Claro permite investigar se o corte altera a chance de recuperar passagens completas e o custo de indexação. Para comparar as estratégias, fixe o modelo de embeddings, o número de resultados (`top_k`) e as perguntas.
+
+| Estratégia | Como define um trecho |
+| --- | --- |
+| `fixed` | Janela de caracteres ou tokens sem sobreposição |
+| `fixed_overlap` | Mesma janela, com sobreposição |
+| `sentence_paragraph` | Agrupa frases e parágrafos até o limite de caracteres. Corresponde a `sentence` na demonstração |
+| `semantic` | Quebra quando cai a similaridade entre os embeddings de frases vizinhas |
+
+A hipótese é que a sobreposição pode preservar uma passagem que cruza uma fronteira, desde que a nova janela contenha a passagem inteira. O corte semântico busca separar mudanças de assunto, ao custo de calcular um vetor para cada frase antes da indexação.
+
+### Regras dos cortes
+
+- As janelas avançam `size - overlap` unidades. A unidade é `chars` ou `tokens` (sequências que correspondem a `\S+`). Os limites gravados são sempre posições de caracteres em uma string Python. Com sobreposição zero, concatenar os trechos reconstrói o documento.
+- O corte por frases reconhece `.`, `!`, `?` ou uma linha em branco. Abreviações com ponto também fecham uma unidade. A sobreposição reaproveita frases inteiras quando cabem nos dois limites. Uma frase maior que `size` é dividida em janelas de caracteres.
+- O corte semântico calcula o cosseno entre cada frase e a anterior. Há quebra se o valor for estritamente menor que `SEMANTIC_SIMILARITY_THRESHOLD`. Os dois cortes por frases aceitam apenas `chars`.
+
+### Como medir
+
+Uma passagem de referência, chamada de *vão* nas métricas, precisa caber inteira em um único trecho do mesmo documento. O código verifica `chunk.start <= span.start` e `chunk.end >= span.end`. A busca ordena os vetores por similaridade de cosseno em um índice em memória.
+
+A comparação usa recall@k, MRR, contenção, tamanho do índice e quantidade de textos enviados ao modelo de embeddings. A última medida inclui frases do corte semântico, trechos e perguntas. A execução calcula os vetores dos trechos mesmo após calcular os das frases.
+
+## Verificação rápida
+
+```bash
 uv run python -m chunking_study
 ```
 
-O comando lê `data/placeholder/`, recupera com o embedder fake e imprime um JSON por pergunta (`strategy`, `chunk_count`, `embedded_texts`, `retrieved_ids`, `recall_at_k`, `reciprocal_rank`, `span_contained`). Isso é fumaça do harness. Não é avaliação e o número impresso não é resultado do estudo. O corpus da comparação é `data/eval/v1/` e não entra nesse comando.
+Esse comando usa o conjunto mínimo em `data/placeholder/` e o modelo local `fake`, que representa palavras por hash SHA-256. Ele imprime uma linha JSON por pergunta com a estratégia, o tamanho do índice, o volume processado, os IDs recuperados e as métricas. Use essa saída para verificar o funcionamento da busca. A comparação completa usa `data/eval/v1/`.
 
-Para sobrescrever o padrão, copie `.env.example` para `.env`. O `.env` não entra no git. Com `env` explícito, `load_settings` ignora o processo e o arquivo, para o teste não herdar chave.
+Para mudar os parâmetros do comando, copie `.env.example` para `.env`. Esse arquivo fica fora do Git. Com `env` explícito, `load_settings` ignora as variáveis do processo e o arquivo local, o que isola os testes de credenciais reais.
 
-Embedder real, ainda sem experimento gravado:
+Os pacotes opcionais são `uv sync --extra gemini` e `uv sync --extra openai`. O SDK é carregado na primeira chamada de `embed`. Para usar Gemini na verificação rápida, configure `EMBEDDING_PROVIDER=gemini` e `GEMINI_API_KEY` no ambiente ou em `.env`. A integração contínua usa apenas o modelo local.
 
-```bash
-uv sync --extra gemini
-```
-
-`EMBEDDING_PROVIDER=gemini` e `GEMINI_API_KEY` ficam no ambiente ou no `.env`. OpenAI é o extra `openai`. A CI não instala esses extras e não chama rede.
-
-Testes e lint, os mesmos da CI:
+### Testes e análise estática
 
 ```bash
-uv sync
+uv sync --frozen
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest
@@ -83,44 +81,46 @@ uv run pytest
 
 ## Avaliação offline
 
-O comando `evaluate-chunking` é o mesmo que `python -m chunking_study.evaluate`. Ele percorre `data/eval/v1/` (descrito abaixo) e grava um JSONL por pergunta e um JSON agregado. O embedder padrão é o hash. O número produzido pelo embedder de hash é conferência de pipeline, não achado sobre chunking. Este README não publica recall, MRR nem contenção. O diretório `results/` está no `.gitignore`.
+O comando `evaluate-chunking` é o mesmo que `python -m chunking_study.evaluate`. Ele percorre `data/eval/v1/` e grava uma linha JSON por pergunta em `records.jsonl`, além de um resumo em `summary.json`. Por padrão usa o modelo local de hash. Cada número produzido por esse modelo é uma verificação de execução, não achado sobre chunking. Este README não publica recall, MRR nem contenção. O diretório `results/` fica fora do Git.
 
-Na raiz, offline, sem chave:
+Execute na raiz, sem chave de API.
 
 ```bash
 uv run evaluate-chunking
 uv run python -m chunking_study.evaluate --strategy fixed --chunk-size 120
 ```
 
-`--strategy` aceita `fixed`, `fixed_overlap`, `sentence_paragraph`, `semantic` ou `all` (o padrão). A grade padrão é tamanho 120 e limiar semântico 0.5. Sem `--overlap`, `fixed` grava overlap 0, `fixed_overlap` usa 20 (overlap 0 é inválido nessa estratégia; vinte não é overlap escolhido por experimento) e os outros cortes usam 0. Com a flag, `fixed` continua em 0 e os demais cruzam os overlaps que cabem no tamanho. `semantic` ainda cruza o limiar. `--chunk-size`, `--overlap` e `--threshold` repetem ou recebem lista separada por vírgula. `--unit tokens` só vale para `fixed` e `fixed_overlap`.
+- `--strategy` aceita os quatro nomes da tabela ou `all` (padrão). A grade de avaliação começa com 120 caracteres e limiar semântico de 0,5. A demonstração usa 320 caracteres para facilitar a comparação visual.
+- `--overlap` vale 20 por padrão em `fixed_overlap` e 0 nos demais. `fixed` mantém sempre 0. Em `fixed_overlap`, a sobreposição precisa ser positiva. O padrão de 20 é apenas um ponto de partida.
+- `--chunk-size`, `--overlap` e `--threshold` podem ser repetidos ou receber listas separadas por vírgulas. A avaliação cruza as combinações válidas, aplicando o limiar apenas a `semantic`. `--unit tokens` só vale para `fixed` e `fixed_overlap`.
 
-`--output` é o diretório (padrão `results/eval`), com `records.jsonl` e `summary.json`. `--corpus` e `--queries` apontam outro conjunto; o padrão é o v1. A grade não lê `CHUNK_STRATEGY`, `CHUNK_SIZE`, `TOP_K` nem `EMBEDDING_PROVIDER`. Esses nomes continuam sendo o comando de fumaça.
+`--output` define o diretório de saída (padrão `results/eval`). Para avaliar outro conjunto, use `--corpus` e `--queries`. As variáveis `CHUNK_STRATEGY`, `CHUNK_SIZE`, `TOP_K` e `EMBEDDING_PROVIDER` se aplicam apenas à verificação rápida.
 
-Provedor real não roda por acidente. `--provider` padrão é `fake`. `gemini` e `openai` exigem `--allow-live` e a chave (`GEMINI_API_KEY` ou `OPENAI_API_KEY`) no ambiente ou no `.env`. Sem `--allow-live`, ou sem a chave, o comando termina com código 2 e não chama a rede. A chave não entra no JSON nem na mensagem. A CI não usa esse caminho.
+O padrão de `--provider` é `fake`. `gemini` e `openai` exigem `--allow-live` e a chave (`GEMINI_API_KEY` ou `OPENAI_API_KEY`) no ambiente ou no `.env`. Sem `--allow-live`, ou sem a chave, o comando termina com código 2 e não chama a rede. A chave não entra no JSON nem na mensagem. A CI não usa esse caminho.
 
 ### Como ler o agregado
 
-Cada objeto de `configs` é uma estratégia com um tamanho, um overlap e, no corte semântico, um limiar. `by_category` repete as métricas de recuperação nas categorias presentes. `chunk_count`, `mean_chunk_length` e `embedded_texts` são do índice daquela configuração, copiados em cada categoria: não mudam com a pergunta.
+Cada objeto de `configs` é uma estratégia com um tamanho, um overlap e, no corte semântico, um limiar. `by_category` repete as métricas de recuperação nas categorias presentes. `chunk_count`, `mean_chunk_length` e `embedded_texts` são do índice daquela configuração, e têm o mesmo valor em cada categoria.
 
 | campo | leitura |
 | --- | --- |
 | `recall_at_1`, `recall_at_3`, `recall_at_5` | Média, entre perguntas, da fração de vãos cobertos por algum chunk dos k primeiros. k é 1, 3 e 5. |
 | `mrr` | Média do recíproco da posição do primeiro chunk, entre os cinco primeiros, que cobre algum vão. Acerto só depois do quinto vale 0, não 1/6. Nenhum acerto nos cinco vale 0. |
-| `span_containment_rate` | Fração das perguntas em que cada vão cabe inteiro em algum chunk dos cinco primeiros. Não é a média do recall: um vão de dois, com um só coberto, conta recall 0,5 e contenção falsa. |
-| `index_span_containment_rate` | Fração das perguntas em que cada vão cabe inteiro em algum chunk do índice, recuperado ou não. Mede o corte, não o ranking. |
+| `span_containment_rate` | Fração das perguntas em que cada vão cabe inteiro em algum chunk dos cinco primeiros. Com um de dois vãos coberto, o recall é 0,5 e a contenção é falsa. |
+| `index_span_containment_rate` | Fração das perguntas em que cada vão cabe inteiro em algum chunk do índice, recuperado ou não. Isola o efeito do corte. |
 | `chunk_count` | Quantidade de chunks gravados no índice. |
 | `mean_chunk_length` | Média do comprimento dos chunks, em caracteres (`len` de `str`). Índice vazio deixa o campo nulo. |
-| `embedded_texts` | Textos enviados ao embedder nessa configuração. Proxy de volume, não preço. |
+| `embedded_texts` | Textos enviados ao embedder nessa configuração. Mede o volume de textos processados. |
 
-Pergunta sem vão fica com métrica nula e `error` nulo. Erro de embedding ou de transporte preenche `error` e também anula a métrica. Se o corte não termina, `chunk_count` e `mean_chunk_length` ficam nulos; `embedded_texts` ainda conta o que já foi enviado. A média ignora nulo e conserva o zero. Nulo no agregado significa que não houve valor definido, não que o recall foi zero. `error_count` conta as linhas com erro. `query_count` inclui essas linhas.
+Pergunta sem vão fica com métrica nula e `error` nulo. Erro de embedding ou de transporte preenche `error` e também anula a métrica. Se o corte falha, `chunk_count` e `mean_chunk_length` ficam nulos. `embedded_texts` ainda conta o que já foi enviado. A média ignora nulo e conserva o zero. O agregado fica nulo quando nenhum valor foi definido. `error_count` conta as linhas com erro. `query_count` inclui essas linhas.
 
 O JSONL repete a configuração em cada linha, mais `query_id`, `category`, os três recalls, `reciprocal_rank`, `span_contained` (os cinco primeiros), `span_contained_in_index` e `retrieved_ids`. `embedded_texts` nessa linha é o total da configuração, não um prefixo.
 
 ## Conjunto de avaliação (v1)
 
-O corpus da comparação fica em `data/eval/v1/`. São 12 documentos e 48 perguntas, em português. Ainda não foi medido: não há recall, MRR nem contenção publicada aqui.
+O [conjunto de avaliação](data/eval/v1/) reúne 12 documentos em português e 48 perguntas distribuídas em quatro categorias.
 
-Os textos foram escritos para este estudo. Não há fonte externa, log de usuário nem documento público. Cada passagem de ouro é um trecho literal. `start` é inclusivo e `end` é exclusivo, os dois como índice de `str` (caractere, não byte). O offset foi calculado em Python na gravação do JSONL. `load_eval_queries` recusa o arquivo se `texto[start:end]` divergir da passagem, se o vão for vazio ou se cair fora do documento. `load_eval_corpus` e `load_eval_queries` estão em `chunking_study.corpus`.
+Os textos foram escritos para este estudo. Não há fonte externa, log de usuário nem documento público. Cada passagem de referência é um trecho literal. `start` é inclusivo e `end` é exclusivo. Ambos usam índices de caracteres em strings Python. O offset foi calculado em Python na gravação do JSONL. `load_eval_queries` recusa o arquivo se `texto[start:end]` divergir da passagem, se o vão for vazio ou se cair fora do documento. `load_eval_corpus` e `load_eval_queries` estão em `chunking_study.corpus`.
 
 ### Documentos
 
@@ -154,13 +154,13 @@ Cada documento tem uma pergunta de cada categoria. O campo `category` do JSONL �
 
 São 53 vãos. Nas três primeiras categorias a pergunta reaproveita palavras da passagem. Na paráfrase a pergunta foi escrita com outras palavras, e a resposta continua sendo a frase literal.
 
-A sobreposição lexical do teste conta tokens em minúsculas, com letra ou dígito, de comprimento pelo menos 4, fora de uma lista curta de funcionais (por exemplo "para", "quando", "qual", "antes"). A razão é a fração desses tokens da pergunta que também aparecem na passagem. O teste exige no máximo 0,25 na paráfrase e no mínimo 0,50 nas outras. Neste arquivo as doze paráfrases ficaram em 0 e as demais entre 0,75 e 1. Isso é critério de superfície, não um julgamento de modelo.
+A sobreposição lexical do teste conta tokens em minúsculas, com letra ou dígito, de comprimento pelo menos 4, fora de uma lista curta de funcionais (por exemplo "para", "quando", "qual", "antes"). A razão é a fração desses tokens da pergunta que também aparecem na passagem. O teste exige no máximo 0,25 na paráfrase e no mínimo 0,50 nas outras. Neste arquivo as doze paráfrases ficaram em 0 e as demais entre 0,75 e 1. Esse critério mede apenas a repetição de palavras.
 
 Um vão de uma frase cabe numa janela de 120 caracteres, o `CHUNK_SIZE` padrão do harness. Um vão de duas frases, ou um vão que atravessa a linha em branco, passa de 120 caracteres, então essa janela não o cobre inteiro. Isso descreve o gabarito. Não é resultado de recuperação.
 
 ### Limitações
 
-Uma organização fictícia, um idioma, e só os gêneros da tabela. Não representa código, diálogo, PDF ou peça de um processo real. A paráfrase é lexical: uma pergunta pode ser difícil para um embedder e ainda assim passar deste critério, ou o contrário. Não há pergunta cuja resposta esteja em dois documentos. Não há resposta de modelo. Nenhum embedder real rodou sobre este conjunto.
+O conjunto cobre uma única organização fictícia, um idioma e os formatos da tabela. Não inclui código, diálogo, PDF, peças de processos reais nem perguntas que exijam combinar dois documentos. O grau de coincidência lexical pode ser um indicador ruim da dificuldade de uma pergunta para um modelo de embeddings.
 
 ## Arquitetura
 
@@ -171,22 +171,16 @@ pergunta → embedder → top-k por cosseno → métricas
 
 | módulo | papel |
 | --- | --- |
+| `chunking_study.evidence` | Cortes com offsets e comparação de passagens para Busca com evidências |
 | `chunking_study.chunkers` | `fixed`, `fixed_overlap`, `sentence_paragraph`, `semantic` |
-| `chunking_study.embeddings` | hash, Gemini ou OpenAI; SDK só na primeira chamada |
+| `chunking_study.embeddings` | hash, Gemini ou OpenAI com SDK carregado na primeira chamada |
 | `chunking_study.index` | cosseno em memória |
 | `chunking_study.metrics` | recall@k, recíproco da posição, contenção do vão |
-| `chunking_study.runner` | um registro por pergunta, no comando de fumaça |
+| `chunking_study.runner` | um registro por pergunta na verificação rápida |
 | `chunking_study.evaluate` | grade no v1, JSONL, agregado e a trava do provedor real |
 | `chunking_study.corpus` | `.txt`/`.md`, JSONL do placeholder e JSONL do eval com offset conferido |
 | `chunking_study.config` | variáveis do `.env.example` |
 
-## Roadmap
+## Próximo experimento
 
-- **PR1 — esqueleto.** Interfaces, embedder fake, índice, métricas mínimas, placeholder e CI offline. Sem resultado.
-- **PR2 — corpus e gabarito.** `data/eval/v1/`, com 12 documentos e 48 perguntas. Sem resposta de modelo e sem métrica preenchida.
-- **PR3 — avaliação (este).** `evaluate-chunking` grava JSONL e agregado da grade no v1. O hash só confere o pipeline. Sem tabela de embedder real.
-- **PR4 — experimentos.** Rodar o embedder real, gráficos e relatório no README. Só então entram números.
-
-## O que ainda não está feito
-
-Não há execução com embedder real no git, não há tabela preenchida e não há gráfico. O placeholder não é o corpus da comparação. O comando de avaliação grava número local em `results/`, fora do git; com o hash, esse número não é resultado. O hash não mede qualidade de recuperação. Qualquer número de qualidade citado antes do PR4 está fora deste estudo.
+Rodar as quatro estratégias com o mesmo modelo de embeddings, registrar os parâmetros e publicar os resultados por categoria. Uma comparação útil deve mostrar quantas passagens continuam inteiras no índice, quantas chegam aos cinco primeiros resultados e quanto texto o modelo processa para construir cada índice.

@@ -1,4 +1,4 @@
-"""Índice em memória com cosseno. O corpus deste PR cabe em RAM.
+"""Índice em memória com cosseno. O corpus de avaliação cabe em RAM.
 
 A mesma função de cosseno decide o top-k e a quebra semântica, para o
 limiar e o ranking não usarem geometrias diferentes. Empate desempata por

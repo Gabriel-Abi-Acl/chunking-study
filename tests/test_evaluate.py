@@ -861,7 +861,8 @@ def test_module_and_console_script_refuse_a_live_provider(tmp_path: Path):
     assert SECRET not in module.stderr
     assert not (tmp_path / "mod").exists()
 
-    script = Path(sys.executable).with_name("evaluate-chunking")
+    launcher = "evaluate-chunking.exe" if os.name == "nt" else "evaluate-chunking"
+    script = Path(sys.executable).with_name(launcher)
     assert script.is_file(), f"console script ausente em {script}"
     env["OPENAI_API_KEY"] = OTHER_SECRET
     env.pop("GEMINI_API_KEY", None)
